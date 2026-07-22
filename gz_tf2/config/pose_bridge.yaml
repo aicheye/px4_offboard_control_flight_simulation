@@ -1,0 +1,9 @@
+gazebo_ground_truth_node:
+  ros__parameters:
+    gz_pose_topic: "/world/default/dynamic_pose/info"
+    target_name: "x500_0"
+    parent_frame: "world"
+    child_frame: "x500_0"
+    publish_tf: true
+    publish_pose: true
+    print_available_names: true
