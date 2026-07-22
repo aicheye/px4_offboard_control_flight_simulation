@@ -8,6 +8,8 @@ with yaw-rate input: a **flight manager** owns all PX4/FMU interfacing
 commands — independently activatable, deactivatable, and swappable at
 runtime without ever dropping the PX4 Offboard connection.
 
+![Gazebo (left) and RViz2 (right) showing the drone tracking a circular reference trajectory](docs/demo.gif)
+
 ## Packages
 
 | Package | Description |
