@@ -74,6 +74,11 @@ stale), it holds a safe hover instead. This means:
   source /opt/ros/humble/setup.bash
   colcon build --symlink-install
   ```
+  > **Tip:** the exact path `~/px4_ros2_ws` matters — it's hardcoded in
+  > `px4_flight_manager/scripts/ensure_sim_ready.sh` and referenced
+  > throughout this README. If you already have `px4_msgs` built in a
+  > differently-named workspace, symlink it instead of rebuilding:
+  > `ln -s ~/<your-workspace> ~/px4_ros2_ws`.
 - Gazebo Transport Python bindings (system apt package, used directly by
   `gz_tf2`, also not resolvable via `rosdep`):
   ```bash
@@ -171,17 +176,27 @@ Launch arguments (all optional):
 | `controller_params_file` | `~/diff_drive_controller_params.yaml` | |
 | `rviz_config` | (bundled `config/config.rviz`) | |
 
-Wait for the flight manager to reach `HOLD` (it arms and takes off on its
-own — no controller needed for that part):
+`configure` only needs a live ground-truth pose feed, so it can be run as
+soon as the simulator is up — the vehicle is still on the ground, well
+before the flight manager has armed or taken off. This validates the
+controller's params/publishers/pose feed with zero flight risk:
+
+```bash
+ros2 lifecycle set /diff_drive_controller_node configure
+```
+
+The flight manager arms and takes off on its own in the background (no
+controller needed for that part). Wait for it to reach `HOLD`:
 
 ```bash
 ros2 topic echo /flight_manager/ready_for_control --once   # data: true
 ```
 
-Then drive the controller through its lifecycle:
+`activate` is the transition that actually matters physically, so it's the
+one gated on `ready_for_control` — it fails fast if the flight manager
+isn't hovering yet:
 
 ```bash
-ros2 lifecycle set /diff_drive_controller_node configure
 ros2 lifecycle set /diff_drive_controller_node activate     # starts flying
 ros2 lifecycle set /diff_drive_controller_node deactivate   # pause -> safe hover
 ros2 service call /flight_manager/request_land std_srvs/srv/Trigger {}   # land now
@@ -255,9 +270,12 @@ tracking behavior.
 ## Adding a New Controller
 
 Any node that:
-1. Subscribes to the ground-truth pose topic and
-   `/flight_manager/ready_for_control` to implement its own `on_configure`
-   safety check,
+1. Subscribes to the ground-truth pose topic and checks its freshness in
+   `on_configure` (so configuration can be validated while the vehicle is
+   still on the ground, well before arming), and subscribes to
+   `/flight_manager/ready_for_control` and checks it in `on_activate` (the
+   transition that actually matters physically, since that's when commands
+   start reaching PX4),
 2. Publishes `geometry_msgs/TwistStamped` (world frame: `linear.x/y/z` =
    velocity, `angular.z` = yaw rate) on `/controller/cmd_vel` only while
    `active`,
@@ -276,18 +294,64 @@ against the same `px4_flight_manager` with no changes to the manager at all.
 - **Two Gazebo GUI windows**: shouldn't happen —
   `px4_flight_manager/scripts/ensure_sim_ready.sh` specifically guards
   against this race condition (a grace period plus a cleanup pass).
-- **Controller `configure` fails immediately**: check
-  `/flight_manager/state` — it needs to be `HOLD`. If the manager just
-  launched, wait for it to finish arming/takeoff first.
-- **PX4 arming denied ("no connection to GCS")**: not seen on the PX4
-  version this was built against, but if it recurs:
+- **Controller `configure` fails immediately**: it only needs a live
+  ground-truth pose feed and works before arming/takeoff — this is not a
+  sign the vehicle isn't flying yet. Check that `gz_tf2` (the
+  `gazebo_ground_truth_node`) is actually running and publishing on the
+  ground-truth pose topic.
+- **Controller `activate` fails** with `"flight manager is not
+  ready_for_control"`: expected/correct if the flight manager isn't in
+  `HOLD` yet. Check `/flight_manager/state` and either wait for arming/
+  takeoff to finish, or watch `/flight_manager/ready_for_control` for
+  `true`.
+- **PX4 arming denied ("no connection to GCS")**: this is not a rare edge
+  case — it's the **default behavior of the `gz_x500` airframe**.
+  `ROMFS/px4fmu_common/init.d-posix/airframes/4001_gz_x500` sets
+  `param set-default NAV_DLL_ACT 2` (datalink-loss action = Return), which
+  requires a live GCS/MAVLink heartbeat to arm at all. This stack talks to
+  PX4 purely over uXRCE-DDS/ROS 2 — it never runs a MAVLink client (no
+  QGroundControl, no MAVROS) — so without a fix, arming is blocked
+  indefinitely with `Preflight Fail: No connection to the GCS` (visible via
+  `ulog_messages <path-to.ulg>` on the PX4 SITL log under
+  `~/PX4-Autopilot/build/px4_sitl_default/rootfs/log/`).
+
+  The PX4 shell's usual `param set` fix doesn't apply here: this repo's
+  `ensure_sim_ready.sh` starts PX4 via `make px4_sitl gz_x500` fully
+  `setsid`-detached (stdout to `/dev/null`, stdin from `/dev/null`), so
+  there's no interactive `pxh>` console attached to type into. The fix has
+  to go over MAVLink instead. PX4's "Normal"-mode link (distinct from the
+  "onboard" link on port 14580) listens on UDP port 18570 but sends its own
+  heartbeats to a **fixed remote port, 14550** — a client must bind there
+  to ever see them:
+
   ```bash
-  # in the PX4 pxh> console
-  param set NAV_DLL_ACT 0
-  param set COM_RC_IN_MODE 4
-  param save
+  pip install pymavlink   # one-off, not a runtime dependency of this stack
+
+  python3 - <<'EOF'
+  from pymavlink import mavutil
+  import struct, time
+
+  m = mavutil.mavlink_connection('udpin:0.0.0.0:14550')
+  hb = None
+  while hb is None:
+      msg = m.recv_match(blocking=True, timeout=1)
+      if msg and msg.get_type() == 'HEARTBEAT' and msg.get_srcSystem() != 0:
+          hb = msg
+  sysid, compid = hb.get_srcSystem(), hb.get_srcComponent()
+
+  val = struct.unpack('f', struct.pack('i', 0))[0]  # NAV_DLL_ACT = 0 (Disabled)
+  m.mav.param_set_send(sysid, compid, b'NAV_DLL_ACT', val, mavutil.mavlink.MAV_PARAM_TYPE_INT32)
+  time.sleep(1)
+  m.mav.command_long_send(sysid, compid, mavutil.mavlink.MAV_CMD_PREFLIGHT_STORAGE, 0, 1, 0,0,0,0,0,0)
+  print("NAV_DLL_ACT set to 0 and saved.")
+  EOF
   ```
-  (SITL-only workaround — do not use on real hardware.)
+
+  Run this once, with PX4 SITL already up. The value is persisted in the
+  SITL's simulated eeprom (`rootfs/parameters.bson`), so it survives future
+  restarts of the same `PX4-Autopilot/build/px4_sitl_default` — you only
+  need to do this once per PX4-Autopilot build, not once per launch.
+  SITL-only workaround — do not use on real hardware.
 
 ## License
 

@@ -34,10 +34,14 @@ class DiffDriveControllerNode(LifecycleNode):
     """
     Lifecycle-managed differential-drive circular-trajectory controller.
 
-    Stands by (unconfigured) after launch. on_configure checks that a fresh
-    ground-truth pose is available and that the flight manager reports
-    ready_for_control - if either is missing, it logs a warning and returns
-    FAILURE, which the lifecycle framework uses to fall back to unconfigured
+    Stands by (unconfigured) after launch. on_configure only requires a fresh
+    ground-truth pose - it can succeed as soon as the simulator is up, while
+    the vehicle is still on the ground and long before the flight manager has
+    armed or taken off. This lets params/publishers/pose feed be validated
+    with zero flight risk. on_activate is the transition that actually
+    matters physically, so it additionally requires the flight manager to
+    report ready_for_control (HOLD); if either check fails, it logs a warning
+    and returns FAILURE, which the lifecycle framework uses to fall back
     automatically. Only once activated does it compute and publish
     world-frame velocity commands on /controller/cmd_vel; the PX4 flight
     manager owns everything about how those get to the vehicle.
@@ -162,14 +166,6 @@ class DiffDriveControllerNode(LifecycleNode):
             )
             return TransitionCallbackReturn.FAILURE
 
-        if not self.flight_manager_ready:
-            self.get_logger().warn(
-                "Cannot configure: flight manager is not ready_for_control "
-                f"(current state: {self.flight_manager_state}). "
-                "Falling back to unconfigured."
-            )
-            return TransitionCallbackReturn.FAILURE
-
         self.cmd_vel_pub = self.create_lifecycle_publisher(
             TwistStamped, "/controller/cmd_vel", 10
         )
@@ -195,6 +191,13 @@ class DiffDriveControllerNode(LifecycleNode):
         return TransitionCallbackReturn.SUCCESS
 
     def on_activate(self, state):
+        if not self.flight_manager_ready:
+            self.get_logger().error(
+                "Cannot activate: flight manager is not ready_for_control "
+                f"(current state: {self.flight_manager_state}). Staying inactive."
+            )
+            return TransitionCallbackReturn.FAILURE
+
         if not self.pose_is_fresh():
             self.get_logger().error(
                 "Cannot activate: no recent ground-truth pose. Staying inactive."
