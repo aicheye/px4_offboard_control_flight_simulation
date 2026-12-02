@@ -5,8 +5,24 @@ PX4 refuses position and velocity setpoints without a horizontal position
 estimate, so this node uses Offboard mode with attitude and thrust setpoints:
 level attitude, the heading held at takeoff, and a thrust computed here from
 the EKF height, which comes from the barometer when no GPS or external vision
-is fused. Nothing holds horizontal position, so the vehicle drifts with wind
-and trim errors.
+is fused.
+
+Without a position estimate, a small error in PX4's tilt estimate makes the
+vehicle accelerate sideways while PX4 believes it is level. With drift_comp
+enabled, the node estimates its horizontal velocity from rotor drag: moving
+through the air at velocity v, a multicopter's rotors produce a body-frame
+force that the accelerometer reads as -drag_coeff * v on the body x and y
+axes, whatever the tilt. A PI loop on that velocity commands roll and pitch.
+The integral term learns the constant tilt error. This damps the drift, but
+nothing measures position, so the vehicle still creeps. drag_coeff is
+specific to each vehicle and must be measured before enabling drift_comp.
+
+With estimator:=raw the node does not use PX4's EKF at all. It estimates
+attitude from the raw gyro (levelled and bias-calibrated on the ground) and
+height from the raw barometer and accelerometer (raw_estimator.py), runs its
+own attitude loop, and sends body rate setpoints, so PX4 only runs its rate
+controller. This needs /fmu/out/vehicle_air_data, which PX4 1.15 does not
+publish over uXRCE-DDS by default (add it to dds_topics.yaml).
 
 Services:
     ~/takeoff (std_srvs/Trigger): arm, switch to Offboard and climb to
@@ -22,16 +38,26 @@ from enum import Enum, auto
 from typing import Optional
 
 import rclpy
+from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 
+from geometry_msgs.msg import Vector3Stamped
 from std_msgs.msg import String
 from std_srvs.srv import Trigger
 from px4_msgs.msg import OffboardControlMode
+from px4_msgs.msg import SensorCombined
+from px4_msgs.msg import VehicleAirData
 from px4_msgs.msg import VehicleAttitudeSetpoint
 from px4_msgs.msg import VehicleCommand
 from px4_msgs.msg import VehicleLocalPosition
+from px4_msgs.msg import VehicleRatesSetpoint
 from px4_msgs.msg import VehicleStatus
+
+from px4_flight_manager.raw_estimator import quat_from_euler
+from px4_flight_manager.raw_estimator import RawEstimator
+from px4_flight_manager.raw_estimator import quat_conj
+from px4_flight_manager.raw_estimator import quat_mul
 
 GRAVITY = 9.80665
 
@@ -62,6 +88,19 @@ class BaroHoverNode(Node):
 
         p = self.declare_parameter
         p("vehicle_status_topic", "/fmu/out/vehicle_status")
+        # "ekf": PX4's EKF height and attitude. "raw": the node's own estimator
+        # from the raw gyro, accelerometer and barometer, and body rate setpoints.
+        p("estimator", "ekf")
+        p("ground_calib_time", 5.0)    # s at rest before arming (raw): gyro bias and level
+        # deg; the roll and pitch the accelerometer reports with the vehicle
+        # truly level (raw). Measure it, or trim it from the drift direction.
+        p("level_roll_deg", 0.0)
+        p("level_pitch_deg", 0.0)
+        p("baro_omega", 1.0)           # rad/s; barometer/accelerometer crossover (raw)
+        p("att_p", 6.5)                # 1/s; roll and pitch attitude gain (raw), as MC_ROLL_P
+        p("att_p_yaw", 2.8)            # 1/s; yaw attitude gain (raw), as MC_YAW_P
+        p("max_rate", 2.0)             # rad/s; roll and pitch rate limit (raw)
+        p("baro_timeout", 0.5)         # s without a barometer sample before giving up (raw)
         p("takeoff_height", 1.0)       # m above the height when PX4 armed
         p("max_height", 2.5)           # m; above this the node lands
         p("climb_speed", 0.5)          # m/s
@@ -85,6 +124,14 @@ class BaroHoverNode(Node):
         p("touchdown_speed", 0.1)      # m/s; ... with the climb rate under this ...
         p("touchdown_time", 1.0)       # s; ... for this long
         p("rate", 50.0)                # Hz
+        # Drift compensation from rotor drag (off until drag_coeff is measured).
+        p("drift_comp", False)
+        p("drag_coeff", 0.12)          # 1/s; body accel per m/s of airspeed (x500: 0.12)
+        p("drag_filter_tau", 0.5)      # s; low-pass on the body x/y accelerometer
+        p("drag_calib_time", 1.0)      # s after liftoff to average the accel offset
+        p("kvh", 1.0)                  # (m/s^2) per m/s of horizontal velocity
+        p("kih", 0.3)                  # (m/s^2) per m of horizontal velocity integrated
+        p("max_tilt_deg", 5.0)         # limit on the roll and pitch commands
 
         g = lambda name: self.get_parameter(name).value  # noqa: E731
         self.takeoff_height = float(g("takeoff_height"))
@@ -109,14 +156,41 @@ class BaroHoverNode(Node):
         self.touchdown_speed = float(g("touchdown_speed"))
         self.touchdown_time = float(g("touchdown_time"))
         self.dt = 1.0 / float(g("rate"))
+        self.raw = g("estimator") == "raw"
+        if g("estimator") not in ("ekf", "raw"):
+            raise ValueError("estimator must be 'ekf' or 'raw'")
+        self.ground_calib_time = float(g("ground_calib_time"))
+        self.att_p = float(g("att_p"))
+        self.att_p_yaw = float(g("att_p_yaw"))
+        self.max_rate = float(g("max_rate"))
+        self.baro_timeout = float(g("baro_timeout"))
+        self.level_roll = math.radians(float(g("level_roll_deg")))
+        self.level_pitch = math.radians(float(g("level_pitch_deg")))
+        self.est = RawEstimator(omega=float(g("baro_omega")))
+        self.last_baro_time = -math.inf
+        self.drift_comp = bool(g("drift_comp"))
+        self.drag_coeff = float(g("drag_coeff"))
+        self.drag_filter_tau = float(g("drag_filter_tau"))
+        self.drag_calib_time = float(g("drag_calib_time"))
+        self.kvh = float(g("kvh"))
+        self.kih = float(g("kih"))
+        self.max_tilt = math.radians(float(g("max_tilt_deg")))
 
         self.offboard_pub = self.create_publisher(
             OffboardControlMode, "/fmu/in/offboard_control_mode", 10)
         self.att_sp_pub = self.create_publisher(
             VehicleAttitudeSetpoint, "/fmu/in/vehicle_attitude_setpoint", 10)
+        self.rates_sp_pub = self.create_publisher(
+            VehicleRatesSetpoint, "/fmu/in/vehicle_rates_setpoint", 10)
+        # Raw estimator output: roll, pitch, yaw (deg) and height, climb rate.
+        self.raw_att_pub = self.create_publisher(Vector3Stamped, "~/raw_attitude", 10)
+        self.raw_hgt_pub = self.create_publisher(Vector3Stamped, "~/raw_height", 10)
         self.command_pub = self.create_publisher(
             VehicleCommand, "/fmu/in/vehicle_command", 10)
         self.state_pub = self.create_publisher(String, "~/state", 10)
+        # Body-frame velocity from drag (x forward, y right) and tilt commands.
+        self.vel_pub = self.create_publisher(Vector3Stamped, "~/drag_velocity", 10)
+        self.tilt_pub = self.create_publisher(Vector3Stamped, "~/tilt_command", 10)
 
         self.create_subscription(
             VehicleStatus, g("vehicle_status_topic"), self.on_status,
@@ -124,6 +198,15 @@ class BaroHoverNode(Node):
         self.create_subscription(
             VehicleLocalPosition, "/fmu/out/vehicle_local_position",
             self.on_local_position, qos_profile_sensor_data)
+
+        if self.raw:
+            self.create_subscription(
+                VehicleAirData, "/fmu/out/vehicle_air_data", self.on_air_data,
+                qos_profile_sensor_data)
+        if self.drift_comp or self.raw:
+            self.create_subscription(
+                SensorCombined, "/fmu/out/sensor_combined", self.on_sensor_combined,
+                qos_profile_sensor_data)
 
         self.create_service(Trigger, "~/takeoff", self.on_takeoff)
         self.create_service(Trigger, "~/land", self.on_land)
@@ -146,6 +229,16 @@ class BaroHoverNode(Node):
         self.yaw_sp = 0.0
         self.integral = 0.0
         self.thrust = 0.0
+
+        # Drift compensation state, body frame (x forward, y right).
+        self.acc_f = [0.0, 0.0]           # low-passed accelerometer x, y
+        self.acc_last_us: Optional[int] = None
+        self.acc_offset: Optional[list] = None
+        self.calib_sum = [0.0, 0.0]
+        self.calib_start: Optional[float] = None
+        self.vel_int = [0.0, 0.0]
+        self.roll_sp = 0.0
+        self.pitch_sp = 0.0
 
         self.create_timer(self.dt, self.step)
         self.get_logger().info("baro_hover ready. Call ~/takeoff and ~/land.")
@@ -171,6 +264,34 @@ class BaroHoverNode(Node):
         self.vz_ned = float(msg.vz)
         self.last_height_time = self.now()
 
+    def on_air_data(self, msg: VehicleAirData):
+        alt = float(msg.baro_alt_meter)
+        if self.state == State.PRESTREAM:
+            self.est.add_ground_baro(alt)
+        self.est.update_baro(alt)
+        self.last_baro_time = self.now()
+
+    def on_sensor_combined(self, msg: SensorCombined):
+        if self.raw:
+            gyro = [float(c) for c in msg.gyro_rad]
+            acc = [float(c) for c in msg.accelerometer_m_s2]
+            if self.state == State.PRESTREAM:
+                self.est.add_ground_imu(gyro, acc)
+            else:
+                self.est.update_imu(int(msg.timestamp), gyro, acc)
+        if not self.drift_comp:
+            return
+        t = int(msg.timestamp)
+        a = (float(msg.accelerometer_m_s2[0]), float(msg.accelerometer_m_s2[1]))
+        if self.acc_last_us is None:
+            self.acc_f = list(a)
+        else:
+            dt = clamp((t - self.acc_last_us) * 1e-6, 0.0, 0.1)
+            alpha = dt / (self.drag_filter_tau + dt)
+            for i in range(2):
+                self.acc_f[i] += alpha * (a[i] - self.acc_f[i])
+        self.acc_last_us = t
+
     def on_takeoff(self, request, response):
         if self.state != State.IDLE:
             response.success = False
@@ -178,6 +299,9 @@ class BaroHoverNode(Node):
         elif not self.height_is_fresh():
             response.success = False
             response.message = "No valid height from /fmu/out/vehicle_local_position."
+        elif self.raw and self.now() - self.last_baro_time > self.baro_timeout:
+            response.success = False
+            response.message = "No barometer from /fmu/out/vehicle_air_data."
         elif self.yaw is None or self.status is None:
             response.success = False
             response.message = "No heading or vehicle status yet."
@@ -186,9 +310,18 @@ class BaroHoverNode(Node):
             response.message = "Vehicle is already armed."
         else:
             self.z0_ned = self.z_ned
-            self.yaw_sp = self.yaw
+            # The raw estimator's yaw starts at 0 at takeoff.
+            self.yaw_sp = 0.0 if self.raw else self.yaw
+            self.est.reset_ground()
+            self.est.started = False
             self.h_ref = 0.0
             self.integral = 0.0
+            self.acc_offset = None
+            self.calib_sum = [0.0, 0.0]
+            self.calib_start = None
+            self.vel_int = [0.0, 0.0]
+            self.roll_sp = 0.0
+            self.pitch_sp = 0.0
             self.set_state(State.PRESTREAM)
             response.success = True
             response.message = f"Taking off to {self.takeoff_height:.2f} m."
@@ -229,12 +362,18 @@ class BaroHoverNode(Node):
         return self.now() - self.state_start
 
     def height(self) -> float:
+        if self.raw:
+            return self.est.h
         return -(self.z_ned - self.z0_ned)
 
     def climb_rate(self) -> float:
+        if self.raw:
+            return self.est.v
         return -self.vz_ned
 
     def height_is_fresh(self) -> bool:
+        if self.raw:
+            return self.now() - self.last_baro_time <= self.baro_timeout
         return (self.z_ned is not None
                 and self.now() - self.last_height_time <= self.height_timeout)
 
@@ -279,17 +418,50 @@ class BaroHoverNode(Node):
         mode.position = False
         mode.velocity = False
         mode.acceleration = False
-        mode.attitude = True
-        mode.body_rate = False
+        mode.attitude = not self.raw
+        mode.body_rate = self.raw
         self.offboard_pub.publish(mode)
+
+        if self.raw:
+            self.publish_rates(thrust)
+            return
 
         sp = VehicleAttitudeSetpoint()
         sp.timestamp = self.timestamp_us()
-        half = 0.5 * self.yaw_sp
-        sp.q_d = [math.cos(half), 0.0, 0.0, math.sin(half)]
+        sp.q_d = quat_from_euler(self.roll_sp, self.pitch_sp, self.yaw_sp)
         sp.yaw_sp_move_rate = 0.0
-        sp.thrust_body = [0.0, 0.0, -float(thrust)]
+        # Keep the vertical component of thrust when tilted.
+        tilt_cos = math.cos(self.roll_sp) * math.cos(self.pitch_sp)
+        sp.thrust_body = [0.0, 0.0, -float(thrust) / tilt_cos]
         self.att_sp_pub.publish(sp)
+
+    def publish_rates(self, thrust: float):
+        """Attitude loop on the raw estimate; send body rates and thrust to PX4."""
+        sp = VehicleRatesSetpoint()
+        sp.timestamp = self.timestamp_us()
+        if self.est.started and thrust > 0.0:
+            q_sp = quat_from_euler(self.roll_sp, self.pitch_sp, self.yaw_sp)
+            q_e = quat_mul(quat_conj(self.est.q), q_sp)
+            sign = 1.0 if q_e[0] >= 0.0 else -1.0
+            sp.roll = clamp(2.0 * sign * self.att_p * q_e[1], -self.max_rate, self.max_rate)
+            sp.pitch = clamp(2.0 * sign * self.att_p * q_e[2], -self.max_rate, self.max_rate)
+            sp.yaw = clamp(2.0 * sign * self.att_p_yaw * q_e[3], -1.0, 1.0)
+            thrust = thrust / max(self.est.tilt_cos(), 0.7)
+        sp.thrust_body = [0.0, 0.0, -float(thrust)]
+        self.rates_sp_pub.publish(sp)
+
+        if self.est.started:
+            stamp = self.get_clock().now().to_msg()
+            r, pt, y = self.est.euler()
+            a = Vector3Stamped()
+            a.header.stamp = stamp
+            a.vector.x, a.vector.y, a.vector.z = (math.degrees(r), math.degrees(pt),
+                                                  math.degrees(y))
+            self.raw_att_pub.publish(a)
+            h = Vector3Stamped()
+            h.header.stamp = stamp
+            h.vector.x, h.vector.y, h.vector.z = self.est.h, self.est.v, self.est.b
+            self.raw_hgt_pub.publish(h)
 
     def send_command(self, command: int, param1: float = 0.0,
                      param2: float = 0.0):
@@ -349,6 +521,69 @@ class BaroHoverNode(Node):
         return clamp(thrust, self.min_thrust, self.max_thrust)
 
     # ------------------------------------------------------------------
+    # Drift compensation
+    # ------------------------------------------------------------------
+
+    def update_drift(self):
+        """
+        Set roll_sp and pitch_sp from the rotor-drag velocity estimate.
+
+        The accelerometer's body x/y offset (sensor bias, centre of mass) is
+        averaged for drag_calib_time after liftoff, when the vehicle has
+        climbed straight up and has almost no horizontal velocity. Until then
+        the attitude stays level. Below integrator_min_height while landing,
+        the attitude is levelled for touchdown.
+        """
+        self.roll_sp = 0.0
+        self.pitch_sp = 0.0
+        if not self.drift_comp or self.acc_last_us is None:
+            return
+        if self.state == State.LAND and self.height() < self.integrator_min_height:
+            return
+        if self.acc_offset is None:
+            if self.height() < 0.1:
+                return
+            if self.calib_start is None:
+                self.calib_start = self.now()
+            for i in range(2):
+                self.calib_sum[i] += self.acc_f[i] * self.dt
+            elapsed = self.now() - self.calib_start
+            if elapsed >= self.drag_calib_time:
+                self.acc_offset = [c / elapsed for c in self.calib_sum]
+                self.get_logger().info(
+                    "Drift compensation on. Accel offset "
+                    f"x {self.acc_offset[0]:+.3f}, y {self.acc_offset[1]:+.3f} m/s^2.")
+            return
+
+        vel = [-(self.acc_f[i] - self.acc_offset[i]) / self.drag_coeff for i in range(2)]
+        accel = []
+        for i in range(2):
+            self.vel_int[i] += vel[i] * self.dt
+            a = -(self.kvh * vel[i] + self.kih * self.vel_int[i])
+            a_max = GRAVITY * math.tan(self.max_tilt)
+            if abs(a) > a_max:
+                # Stop integrating in the direction that is already saturated.
+                self.vel_int[i] -= vel[i] * self.dt
+                a = clamp(a, -a_max, a_max)
+            accel.append(a)
+        # Forward acceleration needs nose down (negative pitch in FRD);
+        # rightward acceleration needs right side down (positive roll).
+        self.pitch_sp = -math.atan2(accel[0], GRAVITY)
+        self.roll_sp = math.atan2(accel[1], GRAVITY)
+
+        stamp = self.get_clock().now().to_msg()
+        v = Vector3Stamped()
+        v.header.stamp = stamp
+        v.header.frame_id = "body_frd"
+        v.vector.x, v.vector.y = vel
+        self.vel_pub.publish(v)
+        t = Vector3Stamped()
+        t.header.stamp = stamp
+        t.vector.x = math.degrees(self.roll_sp)
+        t.vector.y = math.degrees(self.pitch_sp)
+        self.tilt_pub.publish(t)
+
+    # ------------------------------------------------------------------
     # State machine
     # ------------------------------------------------------------------
 
@@ -380,9 +615,29 @@ class BaroHoverNode(Node):
             self.set_state(State.IDLE)
             return
 
+        if s in (State.CLIMB, State.HOVER, State.LAND):
+            self.update_drift()
+        else:
+            self.roll_sp = 0.0
+            self.pitch_sp = 0.0
+
         if s == State.PRESTREAM:
             self.publish_setpoint(0.0)
-            if self.time_in_state() >= self.prestream_duration:
+            if self.raw:
+                # The vehicle is disarmed and at rest: collect the ground
+                # samples for the gyro bias, the level and the height reference.
+                if (self.time_in_state() >= max(self.prestream_duration,
+                                                self.ground_calib_time)
+                        and self.est.ground_ready()):
+                    self.est.start(self.level_roll, self.level_pitch)
+                    r, pt, _ = self.est.euler()
+                    self.get_logger().info(
+                        f"Raw estimator: {self.est.n} IMU samples, level roll "
+                        f"{math.degrees(r):+.2f} pitch {math.degrees(pt):+.2f} deg, "
+                        "gyro bias " + ", ".join(f"{b:+.4f}" for b in self.est.gyro_bias)
+                        + " rad/s.")
+                    self.set_state(State.ARMING)
+            elif self.time_in_state() >= self.prestream_duration:
                 self.set_state(State.ARMING)
 
         elif s == State.ARMING:
@@ -446,7 +701,7 @@ def main(args=None):
     node = BaroHoverNode()
     try:
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
         node.destroy_node()

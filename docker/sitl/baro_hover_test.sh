@@ -76,6 +76,9 @@ rc=$?
 set -e
 
 cp "$OUT/flight.csv" "$OUT/flight_ht${HOVER_THRUST}.csv"
+# PX4's own log, with the simulator's true pose, for render_video.py.
+sleep 2
+cp "$(ls -t $PX4/rootfs/log/*/*.ulg | head -1)" "$OUT/flight.ulg"
 chown -R "$(stat -c %u:%g $REPO)" "$OUT"
 echo "== baro_hover log"; cat "$OUT/baro_hover.log"
 echo "== PX4 warnings and errors"; grep -E 'WARN|ERROR' "$OUT/px4.log" | tail -20 || true
