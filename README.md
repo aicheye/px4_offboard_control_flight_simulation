@@ -208,6 +208,68 @@ Ctrl+C on the launch process stops only the ROS 2 nodes it manages — PX4,
 Gazebo, and MicroXRCEAgent are left running, so the next launch skips
 straight past the readiness check.
 
+## Barometer-only takeoff and landing (`baro_hover`)
+
+`baro_hover` takes off, hovers and lands a vehicle that has no horizontal
+position estimate (no GPS, no motion capture), using only the EKF height,
+which comes from the barometer. PX4 refuses position and velocity setpoints
+without a position estimate, so the node uses Offboard mode with attitude
+and thrust setpoints:
+
+- **Attitude:** level, with the heading held at takeoff. PX4's attitude and
+  rate controllers hold it.
+- **Height:** a P loop on height commands a climb rate, and a PI loop on
+  climb rate commands thrust, as in PX4's altitude controller. The integral
+  term adapts `hover_thrust` within ±`hover_thrust_range`.
+- **Horizontal position:** not controlled. The vehicle drifts with wind and
+  trim errors.
+
+```bash
+ros2 run px4_flight_manager baro_hover --ros-args -p hover_thrust:=0.72 -p takeoff_height:=1.0
+ros2 service call /baro_hover/takeoff std_srvs/srv/Trigger {}
+ros2 service call /baro_hover/land std_srvs/srv/Trigger {}
+```
+
+Landing descends at `land_speed` (0.3 m/s), detects touchdown when the
+height is under 0.3 m and the climb rate under 0.1 m/s for 1 s, then cuts
+thrust and disarms. PX4 refuses the disarm until its own land detector
+agrees. The node stops publishing as soon as PX4 leaves Offboard mode, so a
+pilot who switches modes on the transmitter takes over. It also stops
+publishing if the height estimate is lost; PX4's Land mode needs a position
+estimate, so PX4's offboard-loss failsafe (`COM_OBL_RC_ACT`) takes over.
+
+The defaults target PX4 v1.15, which publishes `/fmu/out/vehicle_status`;
+newer PX4 uses `/fmu/out/vehicle_status_v4` (parameter
+`vehicle_status_topic`).
+
+### Test in simulation (Docker, no Gazebo)
+
+`docker/sitl/` builds PX4 v1.15.4 SITL with the SIH quadrotor, the Micro
+XRCE-DDS Agent and `px4_msgs`, then flies one takeoff, 20 s hover and landing
+with GPS disabled, and compares the flight with SIH's true height:
+
+```bash
+docker build -t px4-sitl:1.15.4 docker/sitl              # about 10 minutes
+docker run --rm --security-opt label=disable -v "$PWD":/ws/src/repo \
+  px4-sitl:1.15.4 bash /ws/src/repo/docker/sitl/baro_hover_test.sh
+```
+
+Set `-e HOVER_THRUST=0.6` to start from a wrong hover thrust (SIH's true
+value is 0.49). Logs and `flight.csv` go to `docker/sitl/out/`. Results on
+2026-12-02, true height, target 1.0 m:
+
+| Starting `hover_thrust` | Peak | Hover mean | Hover std |
+|---|---|---|---|
+| 0.4 (20% low) | 1.00 m | 1.10 m | 0.10 m |
+| 0.5 | 1.13 m | 1.09 m | 0.09 m |
+| 0.6 (22% high) | 1.29 m | 1.10 m | 0.10 m |
+
+The simulation airframe sets `EKF2_IMU_CTRL=3` and `EKF2_ACC_NOISE=1.5`
+because SIH's accelerometer noise is about 4 times PX4's default model; with
+the defaults the EKF never aligns tilt in SIH. These are simulation settings
+only. Not tested in simulation: pilot takeover (SIH has no RC input) and
+horizontal drift (SIH has no wind).
+
 ## Topics & Services Reference
 
 ### `px4_flight_manager_node`
