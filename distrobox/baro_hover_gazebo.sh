@@ -29,7 +29,9 @@ GND_EFF_DZ=${GND_EFF_DZ:-0}
 # 0.3 m from the barometer.
 BARO_NOISE=${BARO_NOISE:-0.5}
 MANUAL=0
+ARM_DEMO=0
 [ "$1" = "--manual" ] && MANUAL=1
+[ "$1" = "--arm-demo" ] && ARM_DEMO=1
 mkdir -p "$OUT"
 
 # x500 with no GPS, like the Q-ball: barometer, magnetometer and IMU only.
@@ -108,6 +110,17 @@ sleep 15
    echo "$(date +%s.%N) $z"
    sleep 0.1
  done > "$OUT/truth.txt") &
+
+if [ $ARM_DEMO = 1 ]; then
+  ros2 run px4_flight_manager arm_disarm > "$OUT/arm_disarm.log" 2>&1 &
+  echo "Ready. In another terminal: distrobox enter px4-gz, then"
+  echo "  source /opt/ros/humble/setup.bash && source ~/px4_ros2_ws/install/setup.bash"
+  echo "  ros2 service call /arm_disarm/arm std_srvs/srv/Trigger {}"
+  echo "  ros2 service call /arm_disarm/disarm std_srvs/srv/Trigger {}"
+  echo "PX4 disarms by itself after COM_DISARM_PRFLT s (10) without a takeoff."
+  echo "Ctrl+C here to stop."
+  tail -f "$OUT/arm_disarm.log"
+fi
 
 echo "== run baro_hover (hover_thrust $HOVER_THRUST)"
 ros2 run px4_flight_manager baro_hover --ros-args \

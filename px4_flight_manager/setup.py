@@ -37,6 +37,7 @@ setup(
         'console_scripts': [
             'flight_manager = px4_flight_manager.flight_manager_node:main',
             'baro_hover = px4_flight_manager.baro_hover_node:main',
+            'arm_disarm = px4_flight_manager.arm_disarm_node:main',
         ],
     },
 )
