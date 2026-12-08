@@ -12,11 +12,11 @@ from gz.transport13 import Node as GzNode
 from gz.msgs10.pose_v_pb2 import Pose_V
 
 
-
 class GazeboGroundTruthNode(RosNode):
     """
-    Subscribe directly to Gazebo Transport ground-truth poses and republish
-    selected model pose as ROS 2 PoseStamped and TF.
+    Republish a Gazebo ground-truth model pose as a ROS 2 PoseStamped and TF.
+
+    Subscribes directly to Gazebo Transport, not through ros_gz_bridge.
 
     Gazebo input:
       /world/default/dynamic_pose/info    gz.msgs.Pose_V
@@ -86,10 +86,11 @@ class GazeboGroundTruthNode(RosNode):
 
     def gz_callback(self, msg: Pose_V):
         """
-        This callback is called by Gazebo Transport, not by the ROS executor.
-        Keep it short and thread-safe.
-        """
+        Handle one Gazebo pose batch.
 
+        Gazebo Transport calls this, not the ROS executor, so it stays short
+        and thread-safe.
+        """
         names = []
 
         for pose in msg.pose:

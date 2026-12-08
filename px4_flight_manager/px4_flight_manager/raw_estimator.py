@@ -106,7 +106,8 @@ class RawEstimator:
         return self.n >= 50 and self.baro_n >= 5
 
     def start(self, level_roll: float = 0.0, level_pitch: float = 0.0):
-        """Set the attitude, gyro bias and height reference from the ground samples.
+        """
+        Set the attitude, gyro bias and height reference from the ground samples.
 
         level_roll and level_pitch (rad) are what the accelerometer reports
         when the vehicle is truly level. An accelerometer offset of 0.035 m/s^2

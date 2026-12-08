@@ -9,14 +9,24 @@
 
 READY_TIMEOUT_SEC="${READY_TIMEOUT_SEC:-90}"
 
+# PX4-Autopilot and px4_ros2_ws, built by distrobox/setup.sh into deps/ in the
+# repository. With colcon --symlink-install this script links back to the
+# repository and finds deps/ itself; otherwise set PX4_DEPS.
+if [ -z "$PX4_DEPS" ]; then
+    PX4_DEPS="$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd)/deps"
+fi
+if [ ! -d "$PX4_DEPS/PX4-Autopilot" ]; then
+    echo "[ensure_sim_ready] ERROR: no PX4-Autopilot in $PX4_DEPS; set PX4_DEPS to the repository's deps/ folder." >&2
+    exit 1
+fi
+
 source /opt/ros/humble/setup.bash
-source ~/px4_ros2_ws/install/setup.bash
-source ~/flight_sim_ws/install/setup.bash
+source "$PX4_DEPS/px4_ros2_ws/install/setup.bash"
 
 if ! pgrep -f "build/px4_sitl_default/bin/px4" > /dev/null; then
     echo "[ensure_sim_ready] PX4 SITL not running. Starting 'make px4_sitl gz_x500'..."
     (
-        cd ~/PX4-Autopilot
+        cd "$PX4_DEPS/PX4-Autopilot"
         setsid env CMAKE_POLICY_VERSION_MINIMUM=3.5 make px4_sitl gz_x500 \
             > /dev/null 2>&1 < /dev/null &
         disown

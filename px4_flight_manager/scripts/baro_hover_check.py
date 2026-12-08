@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Fly baro_hover once in SITL and check the flight.
+"""
+Fly baro_hover once in SITL and check the flight.
 
 Calls /baro_hover/takeoff, holds HOVER for --hover seconds, calls
 /baro_hover/land and waits until PX4 reports disarmed. Records the EKF

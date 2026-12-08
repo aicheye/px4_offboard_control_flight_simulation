@@ -108,7 +108,10 @@ def generate_launch_description():
     use_rviz_arg = DeclareLaunchArgument(
         "use_rviz",
         default_value="true",
-        description="Launch RViz2 alongside the flight manager/controller using config/config.rviz.",
+        description=(
+            "Launch RViz2 alongside the flight manager/controller "
+            "using config/config.rviz."
+        ),
     )
     rviz_config_arg = DeclareLaunchArgument(
         "rviz_config",

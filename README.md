@@ -60,25 +60,16 @@ stale), it holds a safe hover instead. This means:
   tested with.** It may work on other distros/platforms, but that hasn't been
   verified.
 - Gazebo Harmonic
-- **PX4 SITL and MicroXRCEAgent already installed and working** — this repo
-  assumes you can already run `make px4_sitl gz_x500` and `MicroXRCEAgent`
-  successfully (installation of those is out of scope here; see the
-  [PX4 docs](https://docs.px4.io/main/en/ros2/user_guide.html)).
-- `px4_msgs` built in a sibling workspace (not resolvable via `rosdep` — it's
-  a custom message package):
+- PX4 SITL, the Micro XRCE-DDS Agent and `px4_msgs`. `distrobox/setup.sh`
+  installs all three in an Ubuntu 22.04 distrobox, with PX4 v1.15.4 and
+  `px4_msgs` built into `deps/` in this repository (git ignores `deps/`):
   ```bash
-  mkdir -p ~/px4_ros2_ws/src
-  cd ~/px4_ros2_ws/src
-  git clone https://github.com/PX4/px4_msgs.git
-  cd ~/px4_ros2_ws
-  source /opt/ros/humble/setup.bash
-  colcon build --symlink-install
+  distrobox create --name px4-gz --image docker.io/library/ubuntu:22.04
+  distrobox enter px4-gz -- bash distrobox/setup.sh   # about 30 minutes
   ```
-  > **Tip:** the exact path `~/px4_ros2_ws` matters — it's hardcoded in
-  > `px4_flight_manager/scripts/ensure_sim_ready.sh` and referenced
-  > throughout this README. If you already have `px4_msgs` built in a
-  > differently-named workspace, symlink it instead of rebuilding:
-  > `ln -s ~/<your-workspace> ~/px4_ros2_ws`.
+  The scripts find PX4 in `deps/`. `ensure_sim_ready.sh` finds it when the
+  workspace is built with `--symlink-install`; otherwise set `PX4_DEPS` to the
+  `deps/` folder.
 - Gazebo Transport Python bindings (system apt package, used directly by
   `gz_tf2`, also not resolvable via `rosdep`):
   ```bash
@@ -98,11 +89,11 @@ git clone <this-repo-url> .          # clone this repo's contents into src/
 
 cd ~/px4_flight_ws
 source /opt/ros/humble/setup.bash
-source ~/px4_ros2_ws/install/setup.bash   # px4_msgs, from Prerequisites
+source src/deps/px4_ros2_ws/install/setup.bash   # px4_msgs, from Prerequisites
 
 rosdep install --from-paths src --ignore-src -r -y
 
-colcon build
+colcon build --symlink-install
 source install/setup.bash
 ```
 
@@ -160,7 +151,7 @@ to be ready, then starts everything:
 
 ```bash
 source /opt/ros/humble/setup.bash
-source ~/px4_ros2_ws/install/setup.bash
+source ~/px4_flight_ws/src/deps/px4_ros2_ws/install/setup.bash
 source ~/px4_flight_ws/install/setup.bash
 
 ros2 launch flight_controller diff_drive_flight_sim.launch.py
@@ -242,33 +233,98 @@ The defaults target PX4 v1.15, which publishes `/fmu/out/vehicle_status`;
 newer PX4 uses `/fmu/out/vehicle_status_v4` (parameter
 `vehicle_status_topic`).
 
-### Test in simulation (Docker, no Gazebo)
+### Test in simulation (Gazebo, distrobox)
 
-`docker/sitl/` builds PX4 v1.15.4 SITL with the SIH quadrotor, the Micro
-XRCE-DDS Agent and `px4_msgs`, then flies one takeoff, 20 s hover and landing
-with GPS disabled, and compares the flight with SIH's true height:
+`distrobox/baro_hover_gazebo.sh` starts PX4 v1.15.4 SITL with the Gazebo
+x500 and GPS disabled (airframe `4049_gz_x500_nogps`, which the script
+writes), the Micro XRCE-DDS Agent and `baro_hover`. It then flies one takeoff,
+a 20 s hover and a landing, and compares the EKF height with Gazebo's true
+height. Run it from the repository root on the host:
 
 ```bash
-docker build -t px4-sitl:1.15.4 docker/sitl              # about 10 minutes
-docker run --rm --security-opt label=disable -v "$PWD":/ws/src/repo \
-  px4-sitl:1.15.4 bash /ws/src/repo/docker/sitl/baro_hover_test.sh
+distrobox enter px4-gz -- bash distrobox/baro_hover_gazebo.sh            # automatic flight and checks
+distrobox enter px4-gz -- bash distrobox/baro_hover_gazebo.sh --manual   # call the services yourself
 ```
 
-Set `-e HOVER_THRUST=0.6` to start from a wrong hover thrust (SIH's true
-value is 0.49). Logs and `flight.csv` go to `docker/sitl/out/`. Results on
-2026-12-02, true height, target 1.0 m:
+Logs, `flight.csv` and the PX4 flight log (`flight.ulg`) go to
+`distrobox/out/`. `HEADLESS=1` hides the Gazebo window. Other settings are
+environment variables at the top of the script, such as `HOVER_THRUST`
+(default 0.6) and `ESTIMATOR` (`ekf` for PX4's estimate, `raw` for the node's
+own estimator from the raw gyro, accelerometer and barometer).
 
-| Starting `hover_thrust` | Peak | Hover mean | Hover std |
-|---|---|---|---|
-| 0.4 (20% low) | 1.00 m | 1.10 m | 0.10 m |
-| 0.5 | 1.13 m | 1.09 m | 0.09 m |
-| 0.6 (22% high) | 1.29 m | 1.10 m | 0.10 m |
+Not tested in simulation: pilot takeover (the simulated vehicle has no RC
+input) and horizontal drift (Gazebo has no wind here).
 
-The simulation airframe sets `EKF2_IMU_CTRL=3` and `EKF2_ACC_NOISE=1.5`
-because SIH's accelerometer noise is about 4 times PX4's default model; with
-the defaults the EKF never aligns tilt in SIH. These are simulation settings
-only. Not tested in simulation: pilot takeover (SIH has no RC input) and
-horizontal drift (SIH has no wind).
+## Position takeoff, hold and landing with motion capture (`position_hover`)
+
+![position_hover in Gazebo: takeoff to 1 m, 20 s hold and landing on simulated motion capture](docs/position_hover.gif)
+
+With a position estimate, PX4's own position controller can fly the vehicle.
+Two nodes do this indoors, where there is no GPS:
+
+- `mocap_to_px4` sends a motion capture pose (`geometry_msgs/PoseStamped`,
+  z up, as published by `vrpn_mocap`) to PX4 as external vision on
+  `/fmu/in/vehicle_visual_odometry`. PX4 fuses it with `EKF2_EV_CTRL=11`,
+  `EKF2_HGT_REF=3`, `EKF2_MAG_TYPE=5` and `EKF2_GPS_CTRL=0`.
+- `position_hover` takes off in Offboard mode with position setpoints to
+  `takeoff_height` (1 m) above the arming point, holds that point and heading,
+  and on `~/land` switches to PX4's Land mode, which descends, detects the
+  touchdown and disarms. It refuses to take off without a valid local
+  position, and lands if the position is lost.
+
+```bash
+ros2 run px4_flight_manager mocap_to_px4 --ros-args -p pose_topic:=/vrpn_mocap/qball/pose
+ros2 run px4_flight_manager position_hover
+ros2 service call /position_hover/takeoff std_srvs/srv/Trigger {}
+ros2 service call /position_hover/land std_srvs/srv/Trigger {}
+```
+
+In Gazebo, `--position` feeds the simulator's true pose through
+`gz_ground_truth` and `mocap_to_px4`, the same path as the lab's motion
+capture, flies one takeoff, a 20 s hold and a landing, and checks them against
+the true pose:
+
+```bash
+distrobox enter px4-gz -- bash distrobox/baro_hover_gazebo.sh --position
+```
+
+On 2026-12-07 it held 1.006 ± 0.037 m with a horizontal error of 26 mm rms
+(59 mm at most) and touched down 60 mm from the takeoff point
+([video](docs/position_hover.mp4)). `render_position_video.py` in
+`px4_flight_manager/scripts/` makes the video from `distrobox/out/position_flight.ulg`.
+Not tested on the Q-ball: the motion capture's latency (`EKF2_EV_DELAY`) and
+noise are not measured.
+
+## Arm and disarm from ROS 2 (`arm_disarm`)
+
+`arm_disarm` arms and disarms PX4 through two `std_srvs/Trigger` services.
+Each call waits up to `timeout` seconds (default 3) for PX4 to report the new
+arming state, and on refusal returns PX4's command result.
+
+```bash
+ros2 run px4_flight_manager arm_disarm
+ros2 service call /arm_disarm/arm std_srvs/srv/Trigger {}
+ros2 service call /arm_disarm/disarm std_srvs/srv/Trigger {}
+```
+
+PX4 arms only in a flight mode whose inputs are present. With no RC
+transmitter that is Offboard, so by default the node streams zero body rates
+and zero thrust (motors at idle), switches PX4 to Offboard and arms. With
+`-p offboard:=false` it sends only the arm command, and PX4 arms in its
+current mode (for example Stabilized with a transmitter on). PX4 disarms by
+itself after `COM_DISARM_PRFLT` seconds (default 10) without a takeoff.
+
+In Gazebo, `distrobox/baro_hover_gazebo.sh --arm-demo` starts the simulator
+and `arm_disarm` and prints the service calls.
+
+## Q-ball quadrotor
+
+[`docs/qball/`](docs/qball/README.md) records the lab's Q-ball quadrotor: its
+wiring and configuration, how to connect to it over USB or the telemetry
+radio, the bench setup, the controller tuning and the Raspberry Pi
+companion computer that connects it to ROS 2. The QGroundControl
+telemetry logs of its flights are kept in `logs/telemetry/`, which git
+ignores.
 
 ## Topics & Services Reference
 
@@ -375,7 +431,7 @@ against the same `px4_flight_manager` with no changes to the manager at all.
   QGroundControl, no MAVROS) — so without a fix, arming is blocked
   indefinitely with `Preflight Fail: No connection to the GCS` (visible via
   `ulog_messages <path-to.ulg>` on the PX4 SITL log under
-  `~/PX4-Autopilot/build/px4_sitl_default/rootfs/log/`).
+  `deps/PX4-Autopilot/build/px4_sitl_default/rootfs/log/`).
 
   The PX4 shell's usual `param set` fix doesn't apply here: this repo's
   `ensure_sim_ready.sh` starts PX4 via `make px4_sitl gz_x500` fully

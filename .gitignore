@@ -1,3 +1,10 @@
 __pycache__/
-docker/sitl/out/
 distrobox/out/
+# PX4-Autopilot and px4_msgs builds (distrobox/setup.sh)
+deps/
+# QGroundControl telemetry logs of the Q-ball flights (docs/qball)
+logs/
+# colcon output when building from the repository root
+build/
+install/
+log/

@@ -5,10 +5,14 @@
 #   distrobox create --name px4-gz --image docker.io/library/ubuntu:22.04
 #   distrobox enter px4-gz -- bash distrobox/setup.sh
 #
-# Installs to the paths this repo's README expects: ~/PX4-Autopilot and
-# ~/px4_ros2_ws (distrobox shares the home folder with the host). Takes about
-# 30 minutes.
+# PX4 and px4_msgs go into deps/ in this repo (git ignores it; distrobox
+# shares the home folder with the host). Takes about 30 minutes.
 set -eo pipefail
+
+REPO=$(cd "$(dirname "$0")/.." && pwd)
+DEPS=$REPO/deps
+# colcon would otherwise find PX4-Autopilot and px4_msgs as packages of this repo.
+mkdir -p $DEPS && touch $DEPS/COLCON_IGNORE
 
 PX4_TAG=v1.15.4
 export DEBIAN_FRONTEND=noninteractive
@@ -37,21 +41,21 @@ pip3 install --user kconfiglib jinja2 pyyaml jsonschema "empy==3.3.4" pyros-genm
   packaging numpy future toml pyserial pymavlink
 
 echo "== PX4 $PX4_TAG"
-if [ ! -d ~/PX4-Autopilot ]; then
+if [ ! -d $DEPS/PX4-Autopilot ]; then
   git clone --depth 1 --branch $PX4_TAG --recurse-submodules --shallow-submodules \
-    https://github.com/PX4/PX4-Autopilot.git ~/PX4-Autopilot
+    https://github.com/PX4/PX4-Autopilot.git $DEPS/PX4-Autopilot
   # The shallow NuttX submodule has no tags, which px_update_git_header.py
   # needs. SITL does not use NuttX, so remove it.
-  git -C ~/PX4-Autopilot submodule deinit -f platforms/nuttx/NuttX/nuttx platforms/nuttx/NuttX/apps
+  git -C $DEPS/PX4-Autopilot submodule deinit -f platforms/nuttx/NuttX/nuttx platforms/nuttx/NuttX/apps
 fi
 # Publish the barometer (vehicle_air_data) over uXRCE-DDS; PX4 1.15 does not
 # by default. baro_hover's raw estimator needs it.
-DDS_TOPICS=~/PX4-Autopilot/src/modules/uxrce_dds_client/dds_topics.yaml
+DDS_TOPICS=$DEPS/PX4-Autopilot/src/modules/uxrce_dds_client/dds_topics.yaml
 grep -q vehicle_air_data $DDS_TOPICS || sed -i '/type: px4_msgs::msg::SensorCombined/a\
 \
   - topic: /fmu/out/vehicle_air_data\
     type: px4_msgs::msg::VehicleAirData' $DDS_TOPICS
-(cd ~/PX4-Autopilot && make px4_sitl_default)
+(cd $DEPS/PX4-Autopilot && make px4_sitl_default)
 
 echo "== Micro XRCE-DDS Agent"
 if ! command -v MicroXRCEAgent > /dev/null; then
@@ -66,9 +70,9 @@ if ! command -v MicroXRCEAgent > /dev/null; then
 fi
 
 echo "== px4_msgs release/1.15"
-mkdir -p ~/px4_ros2_ws/src
-[ -d ~/px4_ros2_ws/src/px4_msgs ] || git clone --depth 1 --branch release/1.15 \
-  https://github.com/PX4/px4_msgs.git ~/px4_ros2_ws/src/px4_msgs
-(source /opt/ros/humble/setup.bash && cd ~/px4_ros2_ws && colcon build)
+mkdir -p $DEPS/px4_ros2_ws/src
+[ -d $DEPS/px4_ros2_ws/src/px4_msgs ] || git clone --depth 1 --branch release/1.15 \
+  https://github.com/PX4/px4_msgs.git $DEPS/px4_ros2_ws/src/px4_msgs
+(source /opt/ros/humble/setup.bash && cd $DEPS/px4_ros2_ws && colcon build)
 
 echo "== done"

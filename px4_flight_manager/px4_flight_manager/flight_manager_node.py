@@ -45,7 +45,9 @@ class FlightState(Enum):
 
 class PX4FlightManagerNode(Node):
     """
-    Owns all PX4/FMU interfacing: arming, Offboard-mode entry, takeoff/land
+    Own all PX4/FMU interfacing for the offboard flight stack.
+
+    This covers arming, Offboard-mode entry, takeoff/land
     sequencing, the Offboard heartbeat stream, and the Gazebo-world -> PX4-NED
     velocity conversion (including the calibrated axis mapping and
     yaw_rate_sign quirk measured via velocity_calibration).
