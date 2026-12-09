@@ -1,159 +1,84 @@
 # Q-ball quadrotor
 
-The lab's Q-ball quadrotor was repaired in November 2026 and refitted with a Holybro
-Pixhawk 6C Mini running PX4 1.15.4. These pages record how the vehicle is wired and
-configured, how to connect a computer to it, how to prepare it for flight, and what has
-been measured on it.
+The Q-ball has a Holybro Pixhawk 6C Mini. Measurements here used PX4 1.15.4; the vehicle
+runs PX4 1.17 since 2026-12-04. Parameters were read on 2026-11-26 at 16:49.
+The ROS 2 nodes here have flown only in simulation.
 
-The procedures on these pages use QGroundControl, MAVROS or the PX4 shell on the
-real vehicle. The ROS 2 nodes in this repository (`baro_hover`, `arm_disarm`) have
-been flown only in simulation.
-
-| Goal | Page |
-|---|---|
-| Connect a laptop over USB or the telemetry radio, with QGroundControl or ROS 2 | [Connect to the quadrotor](connect.md) |
-| Wire the vehicle, test the motors, calibrate it and take off | [Set up the quadrotor for flight](setup.md) |
-| Tune the rate and attitude controllers | [Tune the quadrotor's controllers](tuning.md) |
-| Use ROS 2 through the Raspberry Pi on the vehicle | [Companion computer](companion.md) |
-
-> [!WARNING]
-> Remove all four propellers before any bench test that powers the ESCs. Keep a kill switch
-> assigned on the transmitter for every flight.
-
-## How to read these pages
-
-Each statement about the vehicle falls into one of three groups, and the text says which:
-
-- **Measured** values were measured on the date given, with the conditions stated. Flight
-  measurements come from the telemetry logs that QGroundControl records over the radio
-  ([Connect to the quadrotor](connect.md)).
-- **Read from the vehicle** means the value comes from QGroundControl's saved copy of the
-  PX4 parameters. The latest copy was saved on 2026-11-26 at 16:49.
-- **Not tested** means the procedure follows the PX4 documentation but has not been run
-  to completion on this vehicle.
+```{warning}
+Remove all four propellers before any bench test that powers the ESCs. Keep a kill switch
+assigned on the transmitter for every flight.
+```
 
 ## Status on 2026-11-26
 
-| Item | State |
-|---|---|
-| Telemetry radio link | Works in both directions. Measured on 2026-11-16. |
-| QGroundControl | Connects over USB and over the radio. |
-| MAVROS (ROS 2 Humble, in Docker) | Connects over USB and over the radio. Measured on 2026-11-16. |
-| Motor outputs | Assigned to I/O PWM OUT 1 to 4. Order, spin direction and the sign of the attitude feedback are correct. |
-| Sensor calibration | Compass, gyroscope, accelerometer and level horizon completed on 2026-11-20. |
-| Radio control | Sticks calibrated. Arm switch on channel 6. Flight mode switch and kill switch are both on channel 5 (see open problems). |
-| Takeoff and hover | **Works in Altitude mode on a tether.** A 34 s hover on 2026-11-26 held roll and pitch within 1.2° (standard deviation). |
-| Tilt on takeoff | Explained. It occurs in Stabilized mode when the throttle is raised slowly ([Tilt on takeoff](setup.md#tilt-on-takeoff)). |
-| Controller gains | Set by autotune on 2026-11-26 while the vehicle was tethered. They have not been checked in free flight ([Tune the quadrotor's controllers](tuning.md)). |
-| Position estimate | None. No GPS reports and motion capture is not fused, so only the manual modes can arm. |
+QGroundControl and MAVROS connect over USB and the radio. Motor order, direction and
+attitude feedback sign are correct. Sensors were calibrated on 2026-11-20. The vehicle
+hovers in Altitude mode on a tether. It has no position estimate, so only manual modes arm.
 
 ## Hardware
 
-| Part | Description |
+| Part | Value |
 |---|---|
-| Flight controller | Holybro Pixhawk 6C Mini, PX4 1.15.4 for the measurements on these pages. Updated to PX4 1.17 by 2026-12-04. |
-| Airframe setting | Generic quadcopter, `SYS_AUTOSTART=4001`, X geometry |
-| Propellers | Two 10x4.7 and two 10x4.7P |
-| Battery | 3-cell LiPo (`BAT1_N_CELLS=3`), about 10 000 mAh. The capacity is from memory and was not checked against the label. |
-| ESCs | Four PWM ESCs on I/O PWM OUT 1 to 4, 400 Hz |
-| Radio control | Receiver that reports 7 channels |
-| Telemetry | 915 MHz SiK radio pair, 57600 baud, air radio on TELEM1 |
+| Airframe | Generic quadcopter, `SYS_AUTOSTART=4001`, X |
+| Propellers | Two 10x4.7, two 10x4.7P |
+| Battery | 3S LiPo (`BAT1_N_CELLS=3`), about 10 000 mAh (unverified) |
+| ESCs | PWM, I/O PWM OUT 1 to 4 (`PWM_MAIN_*`), 400 Hz |
+| Receiver | 7 channels |
+| Telemetry | 915 MHz SiK pair, 57600 baud, TELEM1 |
 | Ground station | QGroundControl 5.1.5 |
-
-PX4 calls the I/O PWM OUT group "MAIN" in its parameter names (`PWM_MAIN_*`).
-
-### Motors and outputs
-
-Read from the vehicle (`CA_ROTOR*` and `PWM_MAIN_FUNC*`). Positions are relative to the
-arrow on the Pixhawk, and directions are seen from above. A positive `CA_ROTORn_KM` means
-counter-clockwise.
 
 | Motor | Position | Direction | Output |
 |---|---|---|---|
-| 1 | front right | counter-clockwise | I/O PWM OUT 1 |
-| 2 | rear left | counter-clockwise | I/O PWM OUT 3 |
-| 3 | front left | clockwise | I/O PWM OUT 4 |
-| 4 | rear right | clockwise | I/O PWM OUT 2 |
+| 1 | front right | CCW | I/O PWM OUT 1 |
+| 2 | rear left | CCW | I/O PWM OUT 3 |
+| 3 | front left | CW | I/O PWM OUT 4 |
+| 4 | rear right | CW | I/O PWM OUT 2 |
 
-Each ESC connects to its motor with blue on A, black on B and red on C. Swapping any two
-of the three wires reverses that motor.
-
-### Propellers
+Positions are relative to the Pixhawk arrow, seen from above. ESC to motor: blue A,
+black B, red C. Swapping two wires reverses the motor.
 
 | Arm | Propeller |
 |---|---|
-| Arm with the barcode sticker, and the arm opposite it | 10x4.7P |
-| Arm with the IP address label, and the arm opposite it | 10x4.7 |
+| Barcode sticker, and its opposite | 10x4.7P |
+| IP address label, and its opposite | 10x4.7 |
 
-The "P" propellers have the reverse pitch, so they belong on the two motors that turn the
-other way from the plain 10x4.7 pair. Which pair of arms carries the clockwise motors was
-not recorded. Before fitting a propeller, run its motor from the Actuators page and check
-that the raised edge of each blade leads the rotation and that the printed side faces up.
+Which arms turn clockwise was not recorded. Before fitting, spin the motor on the Actuators
+page: the raised blade edge leads, printed side up.
 
-## Configuration
+## Parameters
 
-Read from the vehicle on 2026-11-26 at 16:49. Values not listed were not inspected.
+| Parameter | Value |
+|---|---|
+| `SENS_BOARD_ROT` | 0 (arrow forward) |
+| `PWM_MAIN_MIN/MAX/DIS1-4` | 1100, 1900, 1000 µs |
+| `CBRK_IO_SAFETY` | 22027 (safety switch off) |
+| `RC_MAP_ROLL/PITCH/THROTTLE/YAW` | 1, 2, 3, 4 |
+| `RC_MAP_FLTMODE`, `RC_MAP_KILL_SW` | 5, 5 (conflict, see below) |
+| `RC_MAP_ARM_SW` | 6 |
+| `RC_KILLSWITCH_TH` | 0.75 |
+| `COM_FLTMODE1`, `COM_FLTMODE6` | 8 (Stabilized), 1 (Altitude) |
+| `MAV_0_CONFIG`, `SER_TEL1_BAUD`, `MAV_0_RATE` | 101, 57600, 1200 B/s |
+| `EKF2_EV_CTRL` | 0 |
+| `MC_RR_INT_LIM`, `MC_PR_INT_LIM` | 0.3, 0.3 |
+| `IMU_GYRO_CUTOFF`, `IMU_DGYRO_CUTOFF` | 40, 20 Hz |
+| `MPC_THR_HOVER`, `MPC_USE_HTE` | 0.5, 1 (measured hover 0.72) |
+| `MPC_TKO_RAMP_T`, `MPC_TKO_SPEED`, `MPC_Z_VEL_MAX_UP` | 3 s, 1.5 m/s, 3 m/s |
+| `MC_AT_EN`, `MC_AT_APPLY` | 1, 1 |
+| `SDLOG_MODE` | 0 |
 
-| Parameter | Value | Meaning |
-|---|---|---|
-| `SYS_AUTOSTART` | 4001 | Generic quadcopter |
-| `SENS_BOARD_ROT` | 0 | Pixhawk arrow points to the front of the vehicle |
-| `PWM_MAIN_MIN1` to `4` | 1100 µs | Lowest command while armed |
-| `PWM_MAIN_MAX1` to `4` | 1900 µs | Highest command |
-| `PWM_MAIN_DIS1` to `4` | 1000 µs | Command while disarmed |
-| `CBRK_IO_SAFETY` | 22027 | The safety switch is disabled |
-| `RC_MAP_ROLL`, `PITCH`, `THROTTLE`, `YAW` | 1, 2, 3, 4 | Stick channels |
-| `RC_MAP_FLTMODE` | 5 | Flight mode switch channel |
-| `RC_MAP_KILL_SW` | 5 | Kill switch channel |
-| `RC_MAP_ARM_SW` | 6 | Arm switch channel. The stick gesture is disabled while an arm switch is assigned. |
-| `RC_KILLSWITCH_TH` | 0.75 | The kill switch engages above 75% of the channel range |
-| `COM_FLTMODE1`, `COM_FLTMODE6` | 8, 1 | Stabilized in the lowest switch position, Altitude in the highest. Slots 2 to 5 are unassigned. |
-| `MAV_0_CONFIG`, `SER_TEL1_BAUD` | 101, 57600 | MAVLink on TELEM1 at 57600 baud |
-| `MAV_0_RATE` | 1200 B/s | MAVLink data rate on TELEM1 |
-| `EKF2_EV_CTRL` | 0 | External vision (motion capture) is not fused |
-| `MC_ROLLRATE_P`, `I`, `D` | 0.220, 0.248, 0.0014 | Roll rate gains |
-| `MC_PITCHRATE_P`, `I`, `D` | 0.256, 0.274, 0.0032 | Pitch rate gains |
-| `MC_YAWRATE_P`, `I`, `D` | 0.143, 0.171, 0.0006 | Yaw rate gains |
-| `MC_ROLL_P`, `MC_PITCH_P`, `MC_YAW_P` | 4.35, 3.73, 6.5 | Attitude gains |
-| `MC_RR_INT_LIM`, `MC_PR_INT_LIM` | 0.3, 0.3 | Limits of the roll and pitch rate integrators |
-| `IMU_GYRO_CUTOFF`, `IMU_DGYRO_CUTOFF` | 40 Hz, 20 Hz | Gyro and D-term low-pass filters |
-| `MPC_THR_HOVER`, `MPC_USE_HTE` | 0.5, 1 | Hover thrust and the hover thrust estimator. The measured hover thrust is 0.72. |
-| `MPC_TKO_RAMP_T`, `MPC_TKO_SPEED` | 3 s, 1.5 m/s | Thrust ramp time and climb speed of a takeoff in Altitude mode |
-| `MPC_Z_VEL_MAX_UP` | 3 m/s | Climb rate at full stick in Altitude mode |
-| `MC_AT_EN`, `MC_AT_APPLY` | 1, 1 | Autotune is enabled and applies its gains after disarm |
-| `SDLOG_MODE` | 0 | Flight logging to the SD card is on |
-
-The copy saved on the same day at 16:07 held different controller gains: 0.15, 0.2 and
-0.003 for the roll and pitch rate controllers, 0.2, 0.1 and 0 for yaw rate, and 4.0, 4.0
-and 2.8 for attitude. Autotune replaced them before 16:42 ([Tune the quadrotor's controllers](tuning.md)).
-
-To read the current values, open **Vehicle Configuration**, then **Parameters** in
-QGroundControl.
+Rate and attitude gains are in [Tune the controllers](tuning.md).
 
 ## Open problems
 
-1. **One motor reaches its output limit.** Output 4 reached 1840 to 1900 µs in hover and
-   the limit is 1900 µs. Hover takes 72% thrust, and the battery drops by about 1 V under
-   load. A saturated motor limits attitude control and makes tuning results unreliable.
-2. **The controller gains were set on a tether.** Autotune was run for the rate and
-   attitude controllers on 2026-11-26 during tethered flights. Autotune jerks the
-   vehicle to measure its response, and on the string tethers there is not enough room
-   for that motion before the strings go taut. Autotune on a tether therefore
-   identifies a model that includes the tether, so check the gains in free flight
-   ([Tune the quadrotor's controllers](tuning.md)).
-3. **The kill switch shares channel 5 with the flight mode switch.** With the values
-   above, the switch position that selects the Altitude slot also engages the kill
-   switch. Move one of them to another channel ([Radio control and flight modes](setup.md#radio-control-and-flight-modes)).
-4. **A 4° bump follows each takeoff in Altitude mode.** About one second after the feet
-   leave the ground, roll moves by about -4° and pitch by about +4°, and both recover
-   within a second. It had the same direction in both flights. The cause is unknown.
-5. **The heading estimate was not confirmed stable.** After the calibration on
-   2026-11-20 the yaw estimate drifted 5.7° in 43 s at rest, and PX4 reported
-   "heading estimate not stable" while the vehicle was handled.
-6. **The telemetry radio is too slow for control.** The round trip is about 250 ms and
-   the pose arrives at 0.5 Hz ([Connect to the quadrotor](connect.md)). Closed-loop control from a laptop
-   needs a different link.
-7. **There is no position source.** Position, Hold and Offboard modes need motion capture
-   fused as external vision or a GPS. `mocap_to_px4` and `position_hover` do this and work
-   in simulation ([README of the repository](../../README.md)), but the vehicle is not
-   configured for it.
+1. Output 4 reaches 1840 to 1900 µs in hover (limit 1900). Hover needs 72% thrust and the
+   battery sags about 1 V. Saturation limits control and spoils tuning.
+2. The gains were autotuned on a tether. Check them in free flight.
+3. The kill switch shares channel 5 with the mode switch and engages in the Altitude
+   position. Move one ([Radio control](setup.md#radio-control-and-flight-modes)).
+4. About 1 s after each Altitude-mode liftoff, roll goes about -4° and pitch +4°, recovering
+   within 1 s. Cause unknown.
+5. After calibration the yaw drifted 5.7° in 43 s at rest, with "heading estimate not stable".
+6. The radio is too slow for control: 250 ms round trip, pose at 0.5 Hz.
+7. No position source. [`position_hover`](../sim/position-hover.md) works in simulation,
+   but the vehicle is not configured for it.
+

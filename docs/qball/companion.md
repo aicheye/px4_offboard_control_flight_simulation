@@ -1,24 +1,20 @@
 # Companion computer (Raspberry Pi)
 
-A Raspberry Pi Zero 2 W on the Q-ball connects the Pixhawk to ROS 2. It runs the
-Micro XRCE-DDS agent, which bridges PX4's uORB topics to ROS 2 topics under `/fmu/`.
-Any computer on the same network with `px4_msgs` built can then read the vehicle's state
-and send it commands.
+A Raspberry Pi Zero 2 W runs the Micro XRCE-DDS agent, bridging PX4 to ROS 2 `/fmu/` topics
+on the network.
 
 | Item | Value |
 |---|---|
-| Computer | Raspberry Pi Zero 2 W, Wi-Fi 2.4 GHz only |
-| Operating system | Ubuntu 22.04 arm64, hostname `ubuntu`, user `ubuntu` |
-| Flight controller | Pixhawk 6C Mini, **PX4 1.17** |
-| Link to the Pixhawk | Pi serial port `/dev/serial0` to TELEM2, 921600 baud |
+| Pi | Wi-Fi 2.4 GHz only, Ubuntu 22.04 arm64, hostname and user `ubuntu` |
+| Firmware | **PX4 1.17** |
+| Link | `/dev/serial0` to TELEM2, 921600 baud |
 | Agent | `microxrce-agent.service`, starts at boot |
 
-The Gazebo simulation in this repository uses PX4 1.15.4. Messages are versioned between
-the two (for example `vehicle_status` in 1.15 and `vehicle_status_v1` in 1.17), so build
-`px4_msgs` from the branch that matches the firmware you talk to. A mismatched build lists
-the topics but receives nothing.
+The simulation uses PX4 1.15.4. Messages differ between versions (`vehicle_status` in 1.15,
+`vehicle_status_v1` in 1.17), so build `px4_msgs` from the matching branch. A mismatched
+build lists the topics but receives nothing.
 
-## Wiring
+## Wiring and parameters
 
 | Pi header pin | TELEM2 pin |
 |---|---|
@@ -26,22 +22,13 @@ the topics but receives nothing.
 | 10 (RX) | 2 (TX) |
 | 6 (GND) | 6 (GND) |
 
-## PX4 parameters
-
-| Parameter | Value |
-|---|---|
-| `UXRCE_DDS_CFG` | 102 (TELEM2) |
-| `SER_TEL2_BAUD` | 921600 |
-| `MAV_1_CONFIG` | 0, so MAVLink does not also claim TELEM2 |
-
-In the MAVLink console of QGroundControl, `uxrce_dds_client status` shows whether the
-client has a session with the agent.
+PX4: `UXRCE_DDS_CFG=102` (TELEM2), `SER_TEL2_BAUD=921600`, `MAV_1_CONFIG=0` (keeps MAVLink
+off TELEM2). `uxrce_dds_client status` in the MAVLink Console shows the session.
 
 ## Reach the Pi
 
-- **Over USB:** plug a cable into the Pi's middle port, marked USB. The Pi appears as a
-  USB network adapter at `192.168.7.2`. Give the laptop's side a static address, for
-  example with NetworkManager:
+- **USB:** use the Pi's middle port, marked USB. The Pi appears at `192.168.7.2`. Give the
+  laptop a static address:
 
   ```bash
   nmcli con add type ethernet con-name pi-usb match.driver cdc_ether \
@@ -49,21 +36,18 @@ client has a session with the agent.
   ssh ubuntu@192.168.7.2
   ```
 
-- **Over Wi-Fi:** the Pi joins `cams_multiagent_system` and gets an address by DHCP.
-  The lab network has no internet access.
+- **Wi-Fi:** the Pi joins `cams_multiagent_system` (DHCP, no internet).
 
 ## Use ROS 2 from a laptop
 
 1. Join the laptop to `cams_multiagent_system`.
-2. Restart the agent on the Pi (see [Known problems](#known-problems)):
+2. Restart the agent ([Known problems](#known-problems)):
    `ssh -t ubuntu@<pi address> sudo systemctl restart microxrce-agent`
-3. Build `px4_msgs` from `release/1.17` in a workspace outside the home folder and source
-   it together with ROS 2 Humble.
-4. Check the link: `ros2 topic list | grep /fmu/` should list about 65 topics, and
-   `ros2 topic echo /fmu/out/vehicle_status_v1` should print messages.
+3. Source ROS 2 Humble and `px4_msgs` from `release/1.17`, built outside the home folder.
+4. `ros2 topic list | grep /fmu/` lists about 65 topics, and
+   `ros2 topic echo /fmu/out/vehicle_status_v1` prints messages.
 
-Arm and disarm with a plain ROS 2 command (propellers off). Set `param1` to `0.0` to
-disarm:
+Arm with this command (propellers off); `param1: 0.0` disarms:
 
 ```bash
 ros2 topic pub -w 1 --once --qos-reliability best_effort /fmu/in/vehicle_command \
@@ -71,25 +55,22 @@ ros2 topic pub -w 1 --once --qos-reliability best_effort /fmu/in/vehicle_command
   target_component: 1, source_system: 1, source_component: 1, from_external: true}"
 ```
 
-Leave `timestamp` at 0 in messages sent to PX4. PX4 stamps them on arrival, so the Pi's
-clock does not need to be correct.
+Leave `timestamp` at 0; PX4 stamps messages on arrival.
 
 ## Known problems
 
-- **The agent starts before Wi-Fi has an address.** Its DDS participant then advertises
-  only the USB and loopback addresses, and a laptop on Wi-Fi sees no topics. Restart the
-  agent after every boot until the service is made to wait for the network.
-- Takeoff and landing from ROS 2 have only been run in simulation. The vehicle has no
-  position estimate, so PX4 refuses the modes that need one.
+- The agent starts before Wi-Fi has an address and then advertises only USB and loopback,
+  so a laptop on Wi-Fi sees no topics. Restart the agent after every boot.
+- ROS 2 takeoff and landing have only run in simulation; PX4 refuses position modes here.
 
 ## Rebuild the SD card
 
-Starting from Ubuntu 22.04 Server for the Pi with ROS 2 Humble installed:
+From Ubuntu 22.04 Server with ROS 2 Humble:
 
 1. In `cmdline.txt` on the boot partition, remove `console=serial0,115200` and add
    `modules-load=dwc2,g_ether` after `rootwait`.
-2. Run `sudo systemctl mask serial-getty@ttyS0.service`. A login prompt on the serial
-   port takes it over, and the agent fails with "permission denied".
+2. Run `sudo systemctl mask serial-getty@ttyS0.service`. Otherwise a login prompt holds the
+   port and the agent fails with "permission denied".
 3. Create `/etc/netplan/60-usb0.yaml` (mode 600) and run `sudo netplan apply`:
 
    ```yaml
@@ -101,8 +82,7 @@ Starting from Ubuntu 22.04 Server for the Pi with ROS 2 Humble installed:
          optional: true
    ```
 
-4. Build and install [Micro-XRCE-DDS-Agent](https://github.com/eProsima/Micro-XRCE-DDS-Agent)
-   and add a systemd service whose command is
-   `/usr/local/bin/MicroXRCEAgent serial --dev /dev/serial0 -b 921600`.
+4. Install [Micro-XRCE-DDS-Agent](https://github.com/eProsima/Micro-XRCE-DDS-Agent) with a
+   systemd service running `/usr/local/bin/MicroXRCEAgent serial --dev /dev/serial0 -b 921600`.
 
-Reference: [PX4 guide to the Raspberry Pi companion](https://docs.px4.io/main/en/companion_computer/pixhawk_rpi).
+See the [PX4 Raspberry Pi guide](https://docs.px4.io/main/en/companion_computer/pixhawk_rpi).

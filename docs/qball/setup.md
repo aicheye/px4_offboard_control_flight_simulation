@@ -1,279 +1,126 @@
 # Set up the quadrotor for flight
 
-This page is the bench procedure for the [Q-ball quadrotor](README.md): wiring, motor
-test, ESC calibration, radio control, sensor calibration and takeoff. It ends with the
-explanation of the tilt on takeoff and the ESC replacement of 2026-11-18.
+Menu paths are for QGroundControl 5.1.5: **Q** icon, then **Vehicle Configuration**.
 
-All menu paths are for QGroundControl 5.1.5. Open the setup pages with the **Q** icon at
-the top left, then **Vehicle Configuration**.
-
-> [!WARNING]
-> Remove all four propellers before every step on this page except the takeoff. The
-> motor test and a failed ESC calibration can run a motor at full speed.
-
-| Step | Time |
-|---|---|
-| [Wiring](#wiring) | 10 min per ESC |
-| [Motor test](#motor-test) | 10 min |
-| [ESC calibration](#esc-calibration) | 3 min |
-| [Radio control and flight modes](#radio-control-and-flight-modes) | 10 min |
-| [Sensor calibration](#sensor-calibration) | 5 min |
-| [Takeoff and hover](#takeoff-and-hover) | 10 min |
+```{warning}
+Remove all four propellers for every step on this page except the takeoff. The motor test
+and a failed ESC calibration can run a motor at full speed.
+```
 
 ## Wiring
-
-Each ESC has three connections:
 
 | Connection | Wires |
 |---|---|
 | Battery to ESC | Thick red to positive, thick black to negative |
-| ESC to motor | Blue to A, black to B, red to C |
-| ESC signal lead to the Pixhawk | Signal wire to the `S` pin, dark wire to the `−` pin of one I/O PWM OUT column |
+| ESC to motor | Blue A, black B, red C |
+| ESC signal to Pixhawk | Signal to `S`, dark wire to `−` of one I/O PWM OUT column |
 
-The output assigned to each motor is listed in [Q-ball quadrotor](README.md).
-
-- Each output is one column of three pins marked `S`, `+` and `−`. Read the marking on
-  the board to find the rows.
-- The signal plug fits both ways around. If it is reversed, the ESC receives no signal
-  and beeps continuously. Nothing is damaged.
-- The Pixhawk does not power the ESCs and does not use the red centre wire of the signal
-  lead. The battery powers the ESCs, and USB or the power module powers the Pixhawk.
-
-### ESC beeps at power-on
-
-These meanings are the usual behaviour of hobby PWM ESCs. They were not checked against
-the manual of the Q-ball ESCs.
-
-| Sound | Meaning |
-|---|---|
-| A short tune, then silence | Normal start. The ESC sees a zero-throttle signal. |
-| One beep every 1 to 2 seconds | No signal. Check that the Pixhawk is powered, that the plug is on the right pins and the right way around, and that the output is assigned to a motor. |
-| Fast continuous beeping | The signal is above zero throttle. |
-
-PX4 sends pulses only on outputs that are assigned to a function. Outputs 5 to 8 and the
-FMU PWM OUT group are unassigned on this vehicle and carry no signal.
+The red centre wire is unused. A reversed signal plug does no damage. ESC beeps (typical, unverified for these ESCs): a short tune is normal; one beep
+every 1 to 2 s means no signal (check power, pins, plug and output assignment); fast
+beeping means throttle above zero. Outputs 5 to 8 and FMU PWM OUT are unassigned and silent.
 
 ## Motor test
 
-PX4 can run one motor at a time while the vehicle is disarmed.
-
-1. Remove the propellers. Connect the Pixhawk over USB and plug in the battery.
-2. Open **Actuators**. Under **Actuator Outputs**, confirm that outputs 1 to 4 are
-   assigned to motors.
+1. Connect USB and the battery.
+2. In **Actuators**, check that outputs 1 to 4 are motors.
 3. Under **Actuator Testing**, turn on **Propellers are removed - Enable sliders**.
-4. Raise one motor slider at a time. The slider returns to zero when released.
-5. Compare each motor with the picture on the page: the motor that spins must be at the
-   position drawn for that number, and it must turn in the direction drawn.
+4. Raise one slider at a time. Each motor must be at the drawn position and turn the drawn way.
 
-To fix a wrong position, press **Identify & Assign Motors** and follow the prompts. To
-fix a wrong direction, swap any two of that motor's three wires.
-
-The same test is available from the PX4 shell (**Analyze Tools**, then **MAVLink
-Console**). This command runs motor 1 at 50% for 3 seconds:
-
-```text
-actuator_test set -m 1 -v 0.5 -t 3
-```
-
-PX4 converts 0 to 100% throttle into a pulse width. On this vehicle the range is 1100 to
-1900 µs, so the slider at 100% reaches about 90% of an ESC range of 1000 to 2000 µs.
+Wrong position: **Identify & Assign Motors**. Wrong direction: swap two motor wires. In the
+MAVLink Console, `actuator_test set -m 1 -v 0.5 -t 3` runs motor 1 at 50% for 3 s.
 
 ## ESC calibration
 
-A PWM ESC stores which pulse width means stop and which means full throttle. ESC
-calibration makes all four ESCs store the same range, so that the same command produces
-the same speed on every arm. An ESC that was replaced or reset can hold a different
-range, and its motor then starts later or runs slower than the others. DShot and CAN ESCs
-have no stored range and do not need this step.
+Needed after an ESC is replaced. Last done 2026-11-23.
 
-1. Remove the propellers.
-2. Unplug the battery and keep USB connected.
-3. Open **Power** and press **Calibrate** in the ESC section.
-4. Plug in the battery when QGroundControl asks, and wait for the ESCs to finish beeping.
+1. Unplug the battery, keep USB.
+2. **Power**, ESC section, **Calibrate**.
+3. Plug in the battery when asked and wait for the beeps to finish.
 
-The calibration only takes effect if the battery is unplugged when **Calibrate** is
-pressed and the ESCs play their confirmation beeps afterwards.
-
-The ESCs were last calibrated on 2026-11-23, after one ESC was replaced
-([Replacing an ESC](#replacing-an-esc)).
-
-### Per-motor minimum
-
-If one motor still starts later than the others, raise its minimum on the **Actuators**
-page:
-
-1. Turn on the sliders and move one motor's slider to its lowest running position.
-2. If the motor does not spin or stutters, raise its **Minimum** field by 20 and repeat
-   until it spins slowly and steadily.
-3. Repeat for the other motors until all four idle at about the same speed.
-
-PX4 has no setting that makes a weak motor produce more thrust. The flight controller
-compensates for small differences between motors in flight.
+It works only if the battery is unplugged when **Calibrate** is pressed. If a motor still
+starts late, raise its **Minimum** on **Actuators** in steps of 20.
 
 ## Radio control and flight modes
 
-1. Open **Radio**, press **Calibrate** and move the sticks as shown. PX4 ignores the
-   sticks until a calibration is saved.
-2. Open **Flight Modes**. Set **Mode Channel** to the channel of a switch on the
-   transmitter. The **Channel Monitor** on that page shows which channel a switch moves.
-3. Set the flight modes. For the first flights, set every slot to **Stabilized**, which
-   needs no position estimate, so that no switch position can select a mode that cannot
-   fly indoors.
+1. **Radio**, **Calibrate**. PX4 ignores sticks until calibrated.
+2. **Flight Modes**: set **Mode Channel** to a switch (see **Channel Monitor**).
+3. For first flights set every slot to **Stabilized**.
 4. Under **Switch Settings**, set **Kill switch channel** to a second switch.
-5. Flip each switch and check that the toolbar shows the expected mode and that
-   "Kill switch engaged" appears only in one position of the kill switch.
+5. Check that "Kill switch engaged" appears in one kill switch position only.
 
-The kill switch stops all motors immediately. The motors restart if the switch is moved
-back within 5 seconds. To reverse the direction of a switch, reverse its channel in the
-transmitter's menu.
+The kill switch stops all motors; they restart if released within 5 s.
 
-> [!WARNING]
-> On 2026-11-26 the flight mode switch and the kill switch were both mapped to channel 5
-> (`RC_MAP_FLTMODE=5`, `RC_MAP_KILL_SW=5`). The kill switch engages above 75% of the
-> channel range, which is also where the Altitude slot is selected. Assign a second
-> transmitter switch to channel 6 or 7, calibrate the radio again, and set
-> **Kill switch channel** to that channel.
+```{warning}
+On 2026-11-26 the mode switch and kill switch were both on channel 5. The kill switch
+engages above 75%, where the Altitude slot is. Put a second switch on channel 6 or 7,
+calibrate the radio again and set **Kill switch channel** to it.
+```
 
-### Arming
-
-The vehicle arms and disarms with the switch on channel 6 (`RC_MAP_ARM_SW=6`). The motors
-start idling when it arms. PX4 disables the stick gesture while an arm switch is assigned.
-With no arm switch assigned, hold the throttle stick down and to the right for one second
-to arm, and down and to the left to disarm.
-
-PX4 refuses to arm while the throttle stick is raised ("Arming denied: high throttle").
-
-When arming is refused, click **Not Ready** in the toolbar to read the reason. The
-common reasons are listed in [Connect to the quadrotor](connect.md).
+**Arming.** The channel 6 switch arms (`RC_MAP_ARM_SW=6`), which disables the stick
+gesture. Without it: throttle down-right for 1 s arms, down-left disarms. PX4 refuses with
+the throttle raised. Click **Not Ready** for the reason ([Connect](connect.md)).
 
 ## Sensor calibration
 
-Recalibrate after the Pixhawk is remounted or moved on the frame. Calibration does not
-spin the motors.
+Redo after the Pixhawk is moved. In **Sensors**, check **Autopilot
+Orientation** is `ROTATION_NONE` (arrow forward), then:
 
-Open **Sensors**. First check that **Autopilot Orientation** matches the mounting. It is
-`ROTATION_NONE` when the arrow on the Pixhawk points to the front of the vehicle. Then
-run the four calibrations in order:
+1. **Compass**, away from steel, power supplies and the laptop.
+2. **Gyroscope**, flat and untouched.
+3. **Accelerometer**, each side square against a wall or table edge. A 13° error in the
+   tail-down step biased pitch by about 0.75°.
+4. **Level Horizon**, level in flying attitude.
 
-1. **Compass**. Hold the vehicle in each pictured orientation and rotate it about the
-   indicated axis until the picture turns green. Do this away from steel desks, power
-   supplies and the laptop.
-2. **Gyroscope**. Set the vehicle on a flat surface and do not touch it.
-3. **Accelerometer**. Hold the vehicle still in each of the six pictured orientations.
-   Hold each side square against a wall or table edge. A tilted hold biases the result.
-4. **Level Horizon**. Set the vehicle level in its flying attitude.
-
-If a step stalls over the radio, connect USB and repeat it.
-
-Hold the vehicle exactly vertical in the tail-down step of the accelerometer calibration.
-A 13° error there biased the pitch by about 0.75°.
+If a step stalls on the radio, use USB.
 
 ## Takeoff and hover
 
-Take off in Altitude mode. In this mode the throttle stick commands a climb rate and PX4
-performs the takeoff, so the stick position does not have to be precise. Altitude mode
-uses the barometer and needs no position estimate.
+Take off in Altitude mode. The stick commands climb rate and only the barometer is needed.
 
-1. Complete every step above with the propellers off.
-2. Fit the propellers according to [Q-ball quadrotor](README.md).
-3. Tether the vehicle or fly it inside a net. Leave more than 1 m of slack in a tether.
-4. Select Altitude mode and arm.
-5. Push the throttle stick to about three quarters and hold it there. PX4 raises the
-   thrust over about 3 seconds and the vehicle lifts off.
-6. Centre the stick as soon as the vehicle is in the air. It then holds its height.
-7. To land, lower the stick slightly below centre. Disarm after touchdown.
+1. Finish the steps above, then fit the propellers ([Q-ball quadrotor](README.md)).
+2. Tether the vehicle with more than 1 m of slack, or fly in a net.
+3. Select Altitude and arm.
+4. Hold the throttle at about three quarters. The vehicle lifts off after about 3 s.
+5. Centre the stick once airborne to hold height below the tether length.
+6. To land, lower the stick slightly below centre. Disarm after touchdown.
 
-Measured on 2026-11-26 in two tethered flights:
+Measured 2026-11-26 on a tether: under 0.4° tilt during the ground ramp, a 4° bump 1 s
+after liftoff, 1.2° roll and pitch std in a 34 s hover, barometer height 0.25 to 1.2 m
+(about ±0.5 m noise). With the stick at the bottom, touchdown bounced to 19° roll.
 
-- During the thrust ramp on the ground, roll and pitch moved by less than 0.4°.
-- About one second after liftoff, roll and pitch moved by about 4° and recovered within
-  a second.
-- In a 34 s hover, the roll and pitch errors had a standard deviation of 1.2°.
-- The height reported by the barometer varied between 0.25 and 1.2 m, with about ±0.5 m
-  of noise. Expect the hover height to wander by that amount.
-- With the stick at the bottom, the vehicle descended fast enough to bounce to 19° of
-  roll at touchdown.
-
-Three settings to review before flying in Altitude mode on a tether. They were read from
-the vehicle at 16:49, before those flights, and may have been changed since:
-
-| Parameter | Value read | Note |
+| Parameter | Value read | For a tether |
 |---|---|---|
-| `MPC_TKO_SPEED` | 1.5 m/s | Climb speed during takeoff. 0.5 m/s suits a tether. |
-| `MPC_Z_VEL_MAX_UP` | 3 m/s | Climb rate at full stick. 1 m/s suits a tether. |
-| `MPC_THR_HOVER` | 0.5 | The measured hover thrust is 0.72. |
+| `MPC_TKO_SPEED` | 1.5 m/s | 0.5 m/s |
+| `MPC_Z_VEL_MAX_UP` | 3 m/s | 1 m/s |
+| `MPC_THR_HOVER` | 0.5 | measured 0.72 |
 
-If a tether stops a climb, the altitude controller adds thrust. Centre the stick so that
-the vehicle holds a height below the tether's length.
-
-Flying by hand needs the RC transmitter. A joystick through QGroundControl sends the
-sticks over the telemetry radio, where the round trip is about 250 ms.
+Fly with the RC transmitter, not a QGroundControl joystick (250 ms radio delay).
 
 ## Tilt on takeoff
 
-In Stabilized mode the rate integrator starts once PX4 reports "Takeoff detected", at
-a low throttle, while the vehicle still stands on its feet. The attitude error it cannot
-correct on the ground winds up the integrator, and the vehicle rotates when it lifts.
+In Stabilized mode the rate integrator winds up between "Takeoff detected" and liftoff. To avoid it:
 
-- Take off in Altitude mode ([Takeoff and hover](#takeoff-and-hover)). The integrator
-  does not run while PX4 treats the vehicle as landed.
-- In Stabilized mode, raise the throttle from idle to about 70% within one second.
-- Run the level horizon calibration on a level takeoff surface.
-- Calibrate the radio with the transmitter trims centred.
-- Do not cut the throttle when the vehicle is disturbed in the air. The motors have
-  little control authority at low thrust.
+- Take off in Altitude mode, where the integrator is held while landed.
+- In Stabilized, raise the throttle from idle to about 70% within 1 s.
+- Calibrate level horizon on a level surface and the radio with trims centred.
+- Do not cut the throttle when disturbed in the air.
 
-### If the vehicle tilts for another reason
+Other causes, propellers off:
 
-Remove the propellers and work through these checks:
+| Check | Fix if wrong |
+|---|---|
+| [Motor test](#motor-test) order and direction | Reassign or swap wires |
+| Armed in Stabilized at quarter throttle, tipping the frame speeds up the low side | **Autopilot Orientation** or level horizon |
+| All motors start together on the all-motors slider | [ESC calibration](#esc-calibration) |
+| **Radio** page: sticks centred at rest, roll bar follows the stick | Recalibrate the radio |
+| Propellers match [Q-ball quadrotor](README.md) | Refit |
+| Each motor turns freely by hand and runs smoothly and cool at one third | Swap ESCs; replace the motor if the fault follows it |
 
-| Candidate | Test, propellers off | Fix |
-|---|---|---|
-| Motor order or spin direction | [Motor test](#motor-test) | **Identify & Assign Motors**, or swap two motor wires |
-| Attitude feedback has the wrong sign | Arm in Stabilized at a quarter throttle and tip the frame by hand. The motors on the side pushed down must speed up, on all four sides. | Correct **Autopilot Orientation**, or repeat the level horizon calibration |
-| Unequal ESC ranges | Raise the slider that drives all motors together. All four must start at the same slider position and sound the same. | [ESC calibration](#esc-calibration), then the per-motor minimum |
-| Stick input off-centre or reversed | On the Radio page, roll and pitch must sit at the centre with the sticks released, and the roll bar must move right when the stick moves right. | Repeat the radio calibration |
-| Propeller on the wrong arm or upside down | Compare with the propeller table in [Q-ball quadrotor](README.md). | Refit the propeller |
-| Damaged motor, ESC or wire joint | Spin each motor by hand with the battery unplugged. Then run each at about one third. A motor that stutters, grinds, will not start or gets hot is faulty. | Move the motor's three wires to a neighbouring ESC that works. If the fault moves with the motor, replace the motor. Otherwise inspect the ESC and its solder joints. |
+## Solder a motor wire
 
-The flight log shows the command sent to each motor and the attitude. Download it with
-**Analyze Tools**, then **Log Download**, and open the `.ulg` file in PlotJuggler or
-upload it to [Flight Review](https://logs.px4.io). Flight Review stores the log on a
-public server.
-
-## Replacing an ESC
-
-On 2026-11-18 one ESC's wire had cracked insulation with the copper core showing. That
-ESC was replaced with a new one, and the new ESC's wires were soldered into the wiring
-between the battery and the motor. Which arm it is on was not recorded. The ESCs were
-calibrated again on 2026-11-23.
-
-The procedure for one soldered joint:
-
-1. Unplug the battery.
-2. Slide a 25 mm piece of heat shrink onto one wire and park it at least 10 cm from the
-   joint, so that heat conducted along the wire does not shrink it early.
-3. Strip about 10 mm of insulation from both ends.
-4. Fan the strands of each end apart, push the two ends into each other so that the
-   strands interleave, and twist them flat into one bundle.
-5. Melt a small amount of solder onto the iron tip, hold the wet tip against the
-   underside of the joint, and feed solder onto the copper on the opposite side. The
-   joint is done when solder has flowed through the whole bundle and looks shiny.
-6. Hold the joint still for 5 seconds, then slide the heat shrink over it and shrink it.
-7. Pull on the joint firmly. A good joint does not move.
-
-Notes from the repair:
-
-- Rosin-core electronics solder contains its own flux. Do not use plumbing flux or
-  plumbing solder, which are acidic and corrode the wire.
-- Motor wire is thick and draws heat away. Use a high iron setting and the side of the
-  tip so that the joint takes solder within a few seconds. A long contact at low heat
-  melts the insulation.
-- If the heat shrink has already shrunk away from the joint, leave it in place and
-  insulate the joint with three tight layers of electrical tape, secured with a small
-  cable tie at each end.
-
-## Reading
-
-- [Actuator Configuration and Testing](https://docs.px4.io/v1.15/en/config/actuators.html), PX4 user guide
-- [Safety configuration](https://docs.px4.io/v1.15/en/config/safety.html), PX4 user guide, for the kill switch and failsafes
+1. Unplug the battery. Put 25 mm of heat shrink on one wire, 10 cm from the joint.
+2. Strip 10 mm, interleave the strands and twist flat.
+3. With a hot iron, heat from below and feed rosin-core solder (never plumbing solder or
+   flux) from above until the bundle is shiny.
+4. Hold still 5 s, shrink the tubing, pull to test. If the tubing shrank early, use three
+   layers of electrical tape and a cable tie at each end.
