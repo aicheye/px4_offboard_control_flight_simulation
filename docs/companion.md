@@ -10,9 +10,8 @@ on the network.
 | Link | `/dev/serial0` to TELEM2, 921600 baud |
 | Agent | `microxrce-agent.service`, starts at boot |
 
-The simulation uses PX4 1.15.4. Messages differ between versions (`vehicle_status` in 1.15,
-`vehicle_status_v1` in 1.17), so build `px4_msgs` from the matching branch. A mismatched
-build lists the topics but receives nothing.
+Build `px4_msgs` from `release/1.17` for the vehicle. The simulation uses 1.15.4, and a
+mismatched build lists the topics but receives nothing.
 
 ## Wiring and parameters
 
@@ -61,28 +60,11 @@ Leave `timestamp` at 0; PX4 stamps messages on arrival.
 
 - The agent starts before Wi-Fi has an address and then advertises only USB and loopback,
   so a laptop on Wi-Fi sees no topics. Restart the agent after every boot.
-- ROS 2 takeoff and landing have only run in simulation; PX4 refuses position modes here.
 
 ## Rebuild the SD card
 
-From Ubuntu 22.04 Server with ROS 2 Humble:
-
-1. In `cmdline.txt` on the boot partition, remove `console=serial0,115200` and add
-   `modules-load=dwc2,g_ether` after `rootwait`.
-2. Run `sudo systemctl mask serial-getty@ttyS0.service`. Otherwise a login prompt holds the
-   port and the agent fails with "permission denied".
-3. Create `/etc/netplan/60-usb0.yaml` (mode 600) and run `sudo netplan apply`:
-
-   ```yaml
-   network:
-     version: 2
-     ethernets:
-       usb0:
-         addresses: [192.168.7.2/24]
-         optional: true
-   ```
-
-4. Install [Micro-XRCE-DDS-Agent](https://github.com/eProsima/Micro-XRCE-DDS-Agent) with a
-   systemd service running `/usr/local/bin/MicroXRCEAgent serial --dev /dev/serial0 -b 921600`.
-
+Start from Ubuntu 22.04 Server with ROS 2 Humble. Free the serial port (remove
+`console=serial0,115200` from `cmdline.txt` and mask `serial-getty@ttyS0.service`), give
+`usb0` the address 192.168.7.2/24 (with `modules-load=dwc2,g_ether` in `cmdline.txt`), and
+run `MicroXRCEAgent serial --dev /dev/serial0 -b 921600` as a systemd service.
 See the [PX4 Raspberry Pi guide](https://docs.px4.io/main/en/companion_computer/pixhawk_rpi).
